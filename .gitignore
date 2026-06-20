@@ -1,0 +1,14 @@
+.next/
+node_modules/
+out/
+cache/
+broadcast/
+
+.env
+.env.local
+.env.*.local
+
+*.log
+.DS_Store
+
+.codex-tmp-skills/

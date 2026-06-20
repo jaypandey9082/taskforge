@@ -1,0 +1,43 @@
+{
+  "name": "taskforge",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Proof-of-work payroll for AI agents on Monad.",
+  "scripts": {
+    "dev": "next dev --webpack",
+    "build": "next build --webpack",
+    "lint": "node scripts/check-source.mjs",
+    "build:contracts": "forge build",
+    "test:contracts": "forge test",
+    "fmt:contracts": "forge fmt",
+    "fmt:contracts:check": "forge fmt --check",
+    "deploy:monad": "forge script script/DeployTaskForge.s.sol:DeployTaskForge --rpc-url $NEXT_PUBLIC_MONAD_RPC_URL --broadcast --legacy",
+    "deploy:monad:dry-run": "forge script script/DeployTaskForge.s.sol:DeployTaskForge --rpc-url $NEXT_PUBLIC_MONAD_RPC_URL"
+  },
+  "dependencies": {
+    "@tanstack/react-query": "^5.0.0",
+    "class-variance-authority": "^0.7.0",
+    "clsx": "^2.1.1",
+    "lucide-react": "^0.468.0",
+    "next": "^16.2.9",
+    "react": "^19.2.7",
+    "react-dom": "^19.2.7",
+    "tailwind-merge": "^2.5.0",
+    "viem": "^2.21.0",
+    "wagmi": "^2.12.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.17.0",
+    "@types/react": "^19.2.17",
+    "@types/react-dom": "^19.2.3",
+    "autoprefixer": "^10.4.20",
+    "browserslist": "^4.24.4",
+    "eslint": "^9.39.4",
+    "eslint-config-next": "^16.2.9",
+    "micromatch": "^4.0.5",
+    "postcss": "^8.4.49",
+    "postcss-nested": "^6.0.1",
+    "tailwindcss": "^3.4.0",
+    "typescript": "^5.7.0"
+  }
+}

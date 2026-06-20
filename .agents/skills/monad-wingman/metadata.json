@@ -1,0 +1,51 @@
+{
+  "version": "1.0.0",
+  "organization": "Monad Community",
+  "date": "February 2026",
+  "abstract": "Comprehensive Monad blockchain development guide for AI agents. Covers smart contract development on Monad's parallel-execution EVM-compatible L1, DeFi protocol integration (Uniswap V3, Euler, Morpho, Kuru), security best practices, and Monad-specific gotchas (gas-limit billing, Reserve Balance, cold access repricing). Emphasizes the critical concept that 'nothing is automatic on-chain' - every function needs incentive design. Contains Monad-specific critical gotchas, historical hack lessons, and production-ready code patterns.",
+  "keywords": [
+    "monad",
+    "solidity",
+    "web3",
+    "defi",
+    "smart-contracts",
+    "foundry",
+    "scaffold-monad",
+    "security",
+    "erc20",
+    "erc721",
+    "uniswap",
+    "euler",
+    "morpho",
+    "kuru",
+    "chainlink",
+    "pyth",
+    "parallel-execution"
+  ],
+  "capabilities": [
+    "monad-fundamentals",
+    "solidity-development",
+    "defi-protocol-integration",
+    "security-auditing",
+    "foundry-tooling",
+    "scaffold-monad-tooling",
+    "code-review"
+  ],
+  "references": [
+    "https://docs.monad.xyz",
+    "https://docs.monad.xyz/llms.txt",
+    "https://github.com/monad-developers/scaffold-monad-foundry",
+    "https://docs.openzeppelin.com/",
+    "https://docs.uniswap.org/",
+    "https://docs.euler.finance/",
+    "https://docs.morpho.org/",
+    "https://docs.chain.link/",
+    "https://docs.pyth.network/",
+    "https://monadvision.com",
+    "https://monadscan.com",
+    "https://monad.socialscan.io",
+    "https://faucet.monad.xyz",
+    "https://agents.devnads.com/v1/faucet",
+    "https://agents.devnads.com/v1/verify"
+  ]
+}
