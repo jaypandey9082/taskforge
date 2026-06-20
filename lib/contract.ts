@@ -1,3 +1,5 @@
+import type { Abi } from "viem";
+
 export const TASKFORGE_CONTRACT_ADDRESS =
   process.env.NEXT_PUBLIC_TASKFORGE_CONTRACT_ADDRESS ?? "";
 
@@ -13,7 +15,7 @@ export const TASKFORGE_AGENT_ADDRESSES = {
   auditbot: "0x0000000000000000000000000000000000A10003",
 } as const;
 
-export const taskForgeAbi = [
+export const taskForgeAbi: Abi = [
   {
     type: "event",
     name: "AgentRegistered",
@@ -327,4 +329,4 @@ export const taskForgeAbi = [
     ],
     outputs: [],
   },
-] as const;
+];

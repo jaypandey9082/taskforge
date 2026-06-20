@@ -113,6 +113,32 @@ contract TaskForgeTest is Test {
         assertEq(taskForge.agentIdByWallet(newAgent), agentId);
     }
 
+    function testOwnerCanRegisterDemoAgentsBatch() public {
+        vm.prank(owner);
+        TaskForge freshTaskForge = new TaskForge();
+
+        vm.prank(owner);
+        (uint256 plannerId, uint256 builderId, uint256 auditorId) =
+            freshTaskForge.registerDemoAgents(planBot, buildBot, auditBot);
+
+        TaskForge.Agent memory planner = freshTaskForge.getAgent(plannerId);
+        TaskForge.Agent memory builder = freshTaskForge.getAgent(builderId);
+        TaskForge.Agent memory auditor = freshTaskForge.getAgent(auditorId);
+
+        assertEq(plannerId, PLAN_ID);
+        assertEq(builderId, BUILD_ID);
+        assertEq(auditorId, AUDIT_ID);
+        assertEq(planner.wallet, planBot);
+        assertEq(planner.name, "PlanBot");
+        assertEq(builder.wallet, buildBot);
+        assertEq(builder.name, "BuildBot");
+        assertEq(auditor.wallet, auditBot);
+        assertEq(auditor.name, "AuditBot");
+        assertTrue(planner.active);
+        assertTrue(builder.active);
+        assertTrue(auditor.active);
+    }
+
     function testCreateTaskStoresFundedEscrowTask() public {
         uint256 taskId = _fundTask(0.03 ether);
 
@@ -256,6 +282,50 @@ contract TaskForgeTest is Test {
         assertEq(receipts.length, 3);
         assertEq(receipts[0].outputHash, PLAN_HASH);
         assertEq(receipts[1].outputHash, BUILD_HASH);
+        assertEq(receipts[2].outputHash, AUDIT_HASH);
+
+        assertEq(planBot.balance - planBefore, 0.006 ether);
+        assertEq(buildBot.balance - buildBefore, 0.018 ether);
+        assertEq(auditBot.balance - auditBefore, 0.006 ether);
+
+        _assertPaidAgent(PLAN_ID, 10, 1, 0.006 ether);
+        _assertPaidAgent(BUILD_ID, 10, 1, 0.018 ether);
+        _assertPaidAgent(AUDIT_ID, 10, 1, 0.006 ether);
+    }
+
+    function testSponsorCanRunStepwiseAgentEconomyFlow() public {
+        uint256 taskId = _fundTask(0.03 ether);
+
+        uint256 planBefore = planBot.balance;
+        uint256 buildBefore = buildBot.balance;
+        uint256 auditBefore = auditBot.balance;
+
+        vm.prank(sponsor);
+        taskForge.submitPlannerReceipt(taskId, PLAN_URI, PLAN_HASH);
+
+        (,,,,,,, TaskForge.Status plannedStatus,,) = taskForge.tasks(taskId);
+        assertEq(uint256(plannedStatus), uint256(TaskForge.Status.Planned));
+        assertEq(taskForge.getReceiptCount(taskId), 1);
+        assertEq(taskForge.getReceipt(taskId, 0).outputHash, PLAN_HASH);
+
+        vm.prank(sponsor);
+        taskForge.submitBuilderReceipt(taskId, BUILD_URI, BUILD_HASH);
+
+        (,,,,,,, TaskForge.Status builtStatus,,) = taskForge.tasks(taskId);
+        assertEq(uint256(builtStatus), uint256(TaskForge.Status.Built));
+        assertEq(taskForge.getReceiptCount(taskId), 2);
+        assertEq(taskForge.getReceipt(taskId, 1).outputHash, BUILD_HASH);
+
+        vm.prank(sponsor);
+        taskForge.auditAndSettleBySponsor(taskId, true, AUDIT_HASH, AUDIT_URI);
+
+        (,,, uint256 budget,,,, TaskForge.Status settledStatus, bool settled,) = taskForge.tasks(taskId);
+        TaskForge.WorkReceipt[] memory receipts = taskForge.getReceipts(taskId);
+
+        assertEq(uint256(settledStatus), uint256(TaskForge.Status.Settled));
+        assertEq(budget, 0);
+        assertTrue(settled);
+        assertEq(receipts.length, 3);
         assertEq(receipts[2].outputHash, AUDIT_HASH);
 
         assertEq(planBot.balance - planBefore, 0.006 ether);

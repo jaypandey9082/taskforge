@@ -1,4 +1,4 @@
-import { CircleAlert, CircleDot, Coins, Loader2, Play, Wallet } from "lucide-react";
+import { CircleAlert, CircleDot, Loader2, Play, RotateCcw, Wallet } from "lucide-react";
 import type { ReactNode } from "react";
 
 export function TaskConsole({
@@ -10,6 +10,7 @@ export function TaskConsole({
   demoSponsorWallet,
   escrowAmount,
   flowError,
+  demoMode = false,
   isBusy,
   isConfigured,
   isConnected,
@@ -21,6 +22,7 @@ export function TaskConsole({
   onCreateTask,
   onDisconnect,
   onEscrowAmountChange,
+  onResetDemo,
   onRunEconomy,
   onSwitchNetwork,
   shortAddress,
@@ -35,6 +37,7 @@ export function TaskConsole({
   demoSponsorWallet: string;
   escrowAmount: string;
   flowError: string;
+  demoMode?: boolean;
   isBusy: boolean;
   isConfigured: boolean;
   isConnected: boolean;
@@ -46,6 +49,7 @@ export function TaskConsole({
   onCreateTask: () => void;
   onDisconnect: () => void;
   onEscrowAmountChange: (value: string) => void;
+  onResetDemo?: () => void;
   onRunEconomy: () => void;
   onSwitchNetwork: () => void;
   shortAddress: (value: string) => string;
@@ -57,7 +61,7 @@ export function TaskConsole({
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <p className="text-xs font-medium uppercase text-textMuted">Task Creator</p>
-          <h2 className="mt-2 max-w-3xl text-3xl font-semibold leading-tight text-textPrimary sm:text-4xl">
+          <h2 className="mt-2 max-w-2xl text-2xl font-semibold leading-tight text-textPrimary sm:text-3xl">
             Create the funded task that starts the agent economy.
           </h2>
         </div>
@@ -65,20 +69,26 @@ export function TaskConsole({
           className={`rounded-sm border px-3 py-2 text-xs font-medium ${
             isConnected && isOnMonad
               ? "border-success/35 bg-success/10 text-success"
-              : "border-warning/35 bg-warning/10 text-warning"
+              : demoMode
+                ? "border-success/35 bg-success/10 text-success"
+                : "border-warning/35 bg-warning/10 text-warning"
           }`}
         >
-          {isConnected && isOnMonad ? "Ready on chain 10143" : "Wallet setup required"}
+          {demoMode
+            ? "Pitch demo ready"
+            : isConnected && isOnMonad
+              ? "Ready on chain 10143"
+              : "Wallet setup required"}
         </div>
       </div>
 
-      <div className="mt-6 grid gap-4 rounded-md border border-borderSubtle bg-bg/45 p-4 lg:grid-cols-[minmax(0,1fr)_180px]">
+      <div className="mt-5 grid gap-4 rounded-md border border-borderSubtle bg-bg/45 p-4 xl:grid-cols-[minmax(0,1fr)_260px]">
         <div>
           <label className="text-xs font-medium uppercase text-textMuted" htmlFor="task-brief">
             Prefilled task brief
           </label>
           <textarea
-            className="mt-3 min-h-[116px] w-full resize-none rounded-md border border-borderSubtle bg-surface px-3 py-3 text-sm leading-6 text-textSecondary outline-none transition focus:border-accent/55"
+            className="mt-3 min-h-[96px] w-full resize-none rounded-md border border-borderSubtle bg-surface px-3 py-3 text-sm leading-6 text-textSecondary outline-none transition focus:border-accent/55"
             id="task-brief"
             readOnly
             value={brief}
@@ -91,7 +101,7 @@ export function TaskConsole({
           </label>
           <div className="mt-3 flex rounded-md border border-borderSubtle bg-surface focus-within:border-accent/55">
             <input
-              className="min-w-0 flex-1 bg-transparent px-3 py-3 text-lg font-semibold text-textPrimary outline-none"
+              className="min-w-0 flex-1 bg-transparent px-3 py-3 text-base font-semibold text-textPrimary outline-none"
               id="escrow-amount"
               inputMode="decimal"
               onChange={(event) => onEscrowAmountChange(event.target.value)}
@@ -107,8 +117,27 @@ export function TaskConsole({
         </div>
       </div>
 
-      <div className="mt-6 flex flex-wrap gap-3">
-        {!isConnected ? (
+      <div className="mt-5 flex flex-wrap gap-3">
+        {demoMode ? (
+          <>
+            <ActionButton
+              disabled={!canRunEconomy || isBusy}
+              icon={Play}
+              loading={isBusy}
+              onClick={onRunEconomy}
+            >
+              {isBusy ? "Running Demo" : "Run Pitch Demo"}
+            </ActionButton>
+            <ActionButton
+              disabled={isBusy}
+              icon={RotateCcw}
+              onClick={() => onResetDemo?.()}
+              variant="secondary"
+            >
+              Reset Demo
+            </ActionButton>
+          </>
+        ) : !isConnected ? (
           <ActionButton disabled={isBusy} icon={Wallet} loading={isConnecting} onClick={onConnect}>
             {isConnecting ? "Connecting" : "Connect MetaMask"}
           </ActionButton>
@@ -118,7 +147,7 @@ export function TaskConsole({
           </ActionButton>
         )}
 
-        {isConnected && !isOnMonad ? (
+        {!demoMode && isConnected && !isOnMonad ? (
           <ActionButton
             disabled={isBusy}
             icon={CircleDot}
@@ -129,40 +158,48 @@ export function TaskConsole({
           </ActionButton>
         ) : null}
 
-        <ActionButton
-          disabled={!canCreateTask || isBusy}
-          icon={Coins}
-          loading={isWriting && activeStage === "funded"}
-          onClick={onCreateTask}
-        >
-          {isWriting && !taskId ? "Funding" : "Create Funded Task"}
-        </ActionButton>
+        {!demoMode ? (
+          <>
+            <ActionButton
+              disabled={!canCreateTask || isBusy}
+              icon={CircleDot}
+              loading={isWriting && activeStage === "funded"}
+              onClick={onCreateTask}
+            >
+              {isWriting && !taskId ? "Funding" : "Create Funded Task"}
+            </ActionButton>
 
-        <ActionButton
-          disabled={!canRunEconomy || isBusy}
-          icon={Play}
-          loading={isWriting && activeStage !== "funded"}
-          onClick={onRunEconomy}
-        >
-          {isWriting && taskId ? "Running" : "Run Agent Economy"}
-        </ActionButton>
+            <ActionButton
+              disabled={!canRunEconomy || isBusy}
+              icon={Play}
+              loading={isWriting && activeStage !== "funded"}
+              onClick={onRunEconomy}
+            >
+              {isWriting && taskId ? "Running" : "Run Agent Economy"}
+            </ActionButton>
+          </>
+        ) : null}
       </div>
 
       <div className="mt-4 rounded-md border border-borderSubtle bg-surfaceElevated px-4 py-3">
-        <p className="text-xs font-medium uppercase text-textMuted">Create transaction hash</p>
+        <p className="text-xs font-medium uppercase text-textMuted">
+          {demoMode ? "Demo escrow transaction hash" : "Create transaction hash"}
+        </p>
         <p className="mt-2 break-all font-mono text-xs text-textSecondary">
-          {txHash ? shortAddress(txHash) : "pending funded-task transaction"}
+          {txHash ? shortAddress(txHash) : demoMode ? "click Run Pitch Demo" : "pending funded-task transaction"}
         </p>
       </div>
 
       {!isConfigured ? (
-        <Notice tone="warning">
-          Configure `NEXT_PUBLIC_TASKFORGE_CONTRACT_ADDRESS` after deploying TaskForge to Monad
-          Testnet. Agent demo addresses are public constants.
-        </Notice>
+        demoMode ? null : (
+          <Notice tone="warning">
+            Configure `NEXT_PUBLIC_TASKFORGE_CONTRACT_ADDRESS` after deploying TaskForge to Monad
+            Testnet. Agent demo addresses are public constants.
+          </Notice>
+        )
       ) : null}
 
-      {isConnected && !connectedSponsorMatches ? (
+      {!demoMode && isConnected && !connectedSponsorMatches ? (
         <Notice>
           Connected wallet differs from the demo sponsor placeholder{" "}
           {shortAddress(demoSponsorWallet)}. Use the fresh burner MetaMask sponsor wallet for
@@ -197,7 +234,7 @@ function ActionButton({
 
   return (
     <button
-      className={`inline-flex min-h-11 items-center gap-2 rounded-md border px-4 py-2 text-sm font-semibold transition disabled:cursor-not-allowed disabled:opacity-45 ${classes}`}
+      className={`inline-flex min-h-11 items-center gap-2 rounded-md border px-3.5 py-2 text-sm font-semibold transition disabled:cursor-not-allowed disabled:opacity-45 ${classes}`}
       disabled={disabled}
       onClick={onClick}
       type="button"

@@ -1,0 +1,13 @@
+.next/
+node_modules/
+out/
+cache/
+broadcast/
+screenshots/
+.agents/
+.codex-tmp-skills/
+
+.env
+.env.*
+*.log
+.DS_Store

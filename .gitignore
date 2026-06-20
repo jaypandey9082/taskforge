@@ -6,9 +6,13 @@ broadcast/
 
 .env
 .env.local
+.env.*
 .env.*.local
+!.env.example
 
 *.log
 .DS_Store
+renders/
 
 .codex-tmp-skills/
+.vercel

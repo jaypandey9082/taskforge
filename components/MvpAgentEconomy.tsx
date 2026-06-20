@@ -15,7 +15,6 @@ import {
   type Address,
   type Hash,
 } from "viem";
-import { monadTestnet } from "viem/chains";
 import {
   useAccount,
   useChainId,
@@ -32,7 +31,6 @@ import { ReceiptLedger } from "@/components/ReceiptLedger";
 import type { ReceiptLedgerRow } from "@/components/ReceiptLedger";
 import { StatCard } from "@/components/StatCard";
 import { TaskConsole } from "@/components/TaskConsole";
-import { TxChip } from "@/components/TxChip";
 import { demoAgents } from "@/lib/agents";
 import {
   TASKFORGE_AGENT_ADDRESSES,
@@ -45,6 +43,7 @@ import {
   DEMO_SPONSOR_WALLET,
   MONAD_TESTNET,
   getMonadTestnetAddressUrl,
+  getMonadTestnetTxUrl,
 } from "@/lib/monad";
 import { wagmiConfig } from "@/lib/wagmi";
 
@@ -52,14 +51,94 @@ const DEFAULT_BRIEF =
   "Create a 30-second launch pitch for a Monad agent economy app.";
 
 const ESCROW_MON = "0.03";
+const DEMO_ONLY = true;
+const taskForgeRuntimeAbi = taskForgeAbi as any;
 
 type AgentId = keyof typeof TASKFORGE_AGENT_IDS;
+type WriteActionId = "register" | "create" | "planner" | "builder" | "audit";
+type TxPhase = "idle" | "wallet" | "pending" | "confirmed" | "error";
+type OnchainReceipt = {
+  outputHash: Hash;
+  timestamp: bigint;
+};
+type TaskSnapshot = {
+  status: number;
+  settled: boolean;
+};
+
+type TxState = {
+  confirmedAt: string | null;
+  error: string;
+  hash: Hash | null;
+  message: string;
+  phase: TxPhase;
+};
 
 const agentShares: Record<AgentId, string> = {
   planbot: "20%",
   buildbot: "60%",
   auditbot: "20%",
 };
+
+const writeActionLabels: Record<WriteActionId, string> = {
+  register: "Register demo agents",
+  create: "Create funded task",
+  planner: "Submit planner receipt",
+  builder: "Submit builder receipt",
+  audit: "Submit audit and settle",
+};
+
+const initialTxState: TxState = {
+  confirmedAt: null,
+  error: "",
+  hash: null,
+  message: "Not submitted",
+  phase: "idle",
+};
+
+const initialTxStates: Record<WriteActionId, TxState> = {
+  register: { ...initialTxState },
+  create: { ...initialTxState },
+  planner: { ...initialTxState },
+  builder: { ...initialTxState },
+  audit: { ...initialTxState },
+};
+
+function getNextAction({
+  agentsActive,
+  auditComplete,
+  builderComplete,
+  plannerComplete,
+  taskId,
+}: {
+  agentsActive: boolean;
+  auditComplete: boolean;
+  builderComplete: boolean;
+  plannerComplete: boolean;
+  taskId: bigint | null;
+}): WriteActionId | null {
+  if (!agentsActive) {
+    return "register";
+  }
+
+  if (!taskId) {
+    return "create";
+  }
+
+  if (!plannerComplete) {
+    return "planner";
+  }
+
+  if (!builderComplete) {
+    return "builder";
+  }
+
+  if (!auditComplete) {
+    return "audit";
+  }
+
+  return null;
+}
 
 export function MvpAgentEconomy() {
   const { address, isConnected } = useAccount();
@@ -73,11 +152,18 @@ export function MvpAgentEconomy() {
   const [activeStage, setActiveStage] = useState<StageId>("wallet");
   const [taskId, setTaskId] = useState<bigint | null>(null);
   const [createHash, setCreateHash] = useState<Hash | null>(null);
-  const [runHash, setRunHash] = useState<Hash | null>(null);
   const [escrowAmount, setEscrowAmount] = useState(ESCROW_MON);
+  const [latestReceiptCount, setLatestReceiptCount] = useState<bigint>(0n);
+  const [lastRefreshAt, setLastRefreshAt] = useState<string | null>(null);
+  const [onchainReceipts, setOnchainReceipts] = useState<OnchainReceipt[]>([]);
+  const [taskSnapshot, setTaskSnapshot] = useState<TaskSnapshot | null>(null);
   const [taskCreatedAt, setTaskCreatedAt] = useState<string | null>(null);
-  const [settledAt, setSettledAt] = useState<string | null>(null);
-  const [flowMessage, setFlowMessage] = useState("Connect MetaMask on Monad Testnet to start.");
+  const [txStates, setTxStates] = useState<Record<WriteActionId, TxState>>(initialTxStates);
+  const [flowMessage, setFlowMessage] = useState(
+    DEMO_ONLY
+      ? "Pitch demo ready. No wallet required."
+      : "Connect MetaMask on Monad Testnet to start.",
+  );
   const [flowError, setFlowError] = useState("");
 
   const contractAddress = useMemo(
@@ -103,47 +189,14 @@ export function MvpAgentEconomy() {
   const connectedSponsorMatches = Boolean(
     address && getAddress(address) === getAddress(DEMO_SPONSOR_WALLET),
   );
-  const canCreateTask = isConnected && isOnMonad && isConfigured && !taskId && isPositiveAmount(escrowAmount);
-  const canRunEconomy = isConnected && isOnMonad && isConfigured && Boolean(taskId) && !runHash;
-  const isBusy = isConnecting || isSwitching || isWriting;
-  const taskStatus = getTaskStatus(completedStages, taskId);
-  const transactionState = getTransactionState({
-    createHash,
-    runHash,
-    isWriting,
-    taskId,
-  });
   const payoutPreview = useMemo(() => buildPayoutPreview(escrowAmount), [escrowAmount]);
-  const receiptRows = useMemo<ReceiptLedgerRow[]>(
-    () => [
-      {
-        complete: completedStages.has("funded"),
-        output: deterministicOutputs.planbot,
-        timestamp: completedStages.has("funded") ? (settledAt ?? "confirmed") : "pending",
-        txHash: runHash,
-      },
-      {
-        complete: completedStages.has("plan"),
-        output: deterministicOutputs.buildbot,
-        timestamp: completedStages.has("plan") ? (settledAt ?? "confirmed") : "pending",
-        txHash: runHash,
-      },
-      {
-        complete: completedStages.has("build"),
-        output: deterministicOutputs.auditbot,
-        timestamp: completedStages.has("build") ? (settledAt ?? "confirmed") : "pending",
-        txHash: runHash,
-      },
-    ],
-    [completedStages, deterministicOutputs, runHash, settledAt],
-  );
 
   const agentReads = useReadContracts({
     contracts:
       contractAddress && isConfigured
         ? demoAgents.map((agent) => ({
             address: contractAddress,
-            abi: taskForgeAbi,
+            abi: taskForgeRuntimeAbi,
             functionName: "agents",
             args: [TASKFORGE_AGENT_IDS[agent.id]],
           }))
@@ -153,10 +206,41 @@ export function MvpAgentEconomy() {
     },
   });
 
-  const agentStats = useMemo(
+  const taskReads = useReadContracts({
+    contracts:
+      contractAddress && taskId
+        ? [
+            {
+              address: contractAddress,
+              abi: taskForgeRuntimeAbi,
+              functionName: "getTask",
+              args: [taskId],
+            },
+            {
+              address: contractAddress,
+              abi: taskForgeRuntimeAbi,
+              functionName: "getReceiptCount",
+              args: [taskId],
+            },
+            {
+              address: contractAddress,
+              abi: taskForgeRuntimeAbi,
+              functionName: "getReceipts",
+              args: [taskId],
+            },
+          ]
+        : [],
+    query: {
+      enabled: Boolean(contractAddress && taskId),
+    },
+  });
+
+  const onchainAgentStats = useMemo(
     () =>
       demoAgents.map((agent, index) => {
-        const result = agentReads.data?.[index]?.result;
+        const result = agentReads.data?.[index]?.result as
+          | readonly unknown[]
+          | undefined;
         if (!result) {
           return {
             reputation: BigInt(agent.reputation),
@@ -170,10 +254,111 @@ export function MvpAgentEconomy() {
           jobsCompleted: toBigIntValue(result[5]),
           reputation: toBigIntValue(result[6]),
           totalEarned: toBigIntValue(result[7]),
-          active: result[8],
+          active: Boolean(result[8]),
         };
       }),
     [agentReads.data],
+  );
+
+  const demoSettled = completedStages.has("settled");
+  const demoAgentStats = useMemo(
+    () =>
+      demoAgents.map((agent) => ({
+        active: true,
+        jobsCompleted: demoSettled ? 1n : 0n,
+        reputation: demoSettled ? 10n : BigInt(agent.reputation),
+        totalEarned: demoSettled
+          ? parseEther(payoutPreview[agent.id].replace(" MON", ""))
+          : parseEther(agent.earnedMon),
+      })),
+    [demoSettled, payoutPreview],
+  );
+  const agentStats = DEMO_ONLY ? demoAgentStats : onchainAgentStats;
+
+  const taskReadResult = taskReads.data?.[0]?.result as
+    | readonly unknown[]
+    | undefined;
+  const receiptCountResult = taskReads.data?.[1]?.result;
+  const receiptsReadResult = taskReads.data?.[2]?.result;
+  const currentReceiptCount = receiptCountResult
+    ? toBigIntValue(receiptCountResult)
+    : latestReceiptCount;
+  const currentReceipts = (receiptsReadResult as OnchainReceipt[] | undefined) ?? onchainReceipts;
+  const currentTaskSnapshot =
+    taskReadResult ? getTaskSnapshotFromResult(taskReadResult) : taskSnapshot;
+  const agentsActive = agentStats.every((stats) => stats.active);
+  const registerComplete = txStates.register.phase === "confirmed" || agentsActive;
+  const createComplete = Boolean(taskId || createHash);
+  const plannerComplete = currentReceiptCount >= 1n || txStates.planner.phase === "confirmed";
+  const builderComplete = currentReceiptCount >= 2n || txStates.builder.phase === "confirmed";
+  const auditComplete =
+    currentReceiptCount >= 3n ||
+    txStates.audit.phase === "confirmed" ||
+    Boolean(currentTaskSnapshot?.settled);
+  const canRegisterAgents = DEMO_ONLY || (isConnected && isOnMonad && isConfigured && !agentsActive);
+  const canCreateTask =
+    DEMO_ONLY || (isConnected && isOnMonad && isConfigured && registerComplete && !taskId && isPositiveAmount(escrowAmount));
+  const canSubmitPlanner =
+    DEMO_ONLY || (isConnected && isOnMonad && isConfigured && Boolean(taskId) && !plannerComplete);
+  const canSubmitBuilder =
+    DEMO_ONLY || (isConnected && isOnMonad && isConfigured && Boolean(taskId) && plannerComplete && !builderComplete);
+  const canAuditAndSettle =
+    DEMO_ONLY || (isConnected && isOnMonad && isConfigured && Boolean(taskId) && builderComplete && !auditComplete);
+  const nextAction = DEMO_ONLY ? "register" : getNextAction({
+    agentsActive,
+    auditComplete,
+    builderComplete,
+    plannerComplete,
+    taskId,
+  });
+  const hasActiveTx = Object.values(txStates).some(
+    (txState) => txState.phase === "wallet" || txState.phase === "pending",
+  );
+  const isBusy = isConnecting || isSwitching || isWriting || hasActiveTx;
+  const canRunEconomy =
+    DEMO_ONLY ||
+    (Boolean(nextAction) &&
+    ((nextAction === "register" && canRegisterAgents) ||
+      (nextAction === "create" && canCreateTask) ||
+      (nextAction === "planner" && canSubmitPlanner) ||
+      (nextAction === "builder" && canSubmitBuilder) ||
+      (nextAction === "audit" && canAuditAndSettle)));
+  const taskStatus = getTaskStatusFromSnapshot(currentTaskSnapshot, taskId);
+  const transactionState = getTransactionState(txStates, lastRefreshAt);
+  const receiptRows = useMemo<ReceiptLedgerRow[]>(
+    () => [
+      {
+        complete: plannerComplete,
+        output: deterministicOutputs.planbot,
+        timestamp: formatReceiptTimestamp(currentReceipts[0], txStates.planner.confirmedAt),
+        txHash: txStates.planner.hash,
+      },
+      {
+        complete: builderComplete,
+        output: deterministicOutputs.buildbot,
+        timestamp: formatReceiptTimestamp(currentReceipts[1], txStates.builder.confirmedAt),
+        txHash: txStates.builder.hash,
+      },
+      {
+        complete: auditComplete,
+        output: deterministicOutputs.auditbot,
+        timestamp: formatReceiptTimestamp(currentReceipts[2], txStates.audit.confirmedAt),
+        txHash: txStates.audit.hash,
+      },
+    ],
+    [
+      auditComplete,
+      builderComplete,
+      currentReceipts,
+      deterministicOutputs,
+      plannerComplete,
+      txStates.audit.confirmedAt,
+      txStates.audit.hash,
+      txStates.builder.confirmedAt,
+      txStates.builder.hash,
+      txStates.planner.confirmedAt,
+      txStates.planner.hash,
+    ],
   );
 
   async function connectWallet() {
@@ -193,8 +378,113 @@ export function MvpAgentEconomy() {
       return;
     }
 
-    await switchChainAsync({ chainId: monadTestnet.id });
+    await switchChainAsync({ chainId: MONAD_TESTNET.id });
     setFlowMessage("Wallet switched to Monad Testnet.");
+  }
+
+  function updateTxState(actionId: WriteActionId, patch: Partial<TxState>) {
+    setTxStates((current) => ({
+      ...current,
+      [actionId]: {
+        ...current[actionId],
+        ...patch,
+      },
+    }));
+  }
+
+  async function refreshOnchainState(targetTaskId = taskId) {
+    const refreshes: Array<Promise<unknown>> = [agentReads.refetch()];
+
+    if (contractAddress && targetTaskId) {
+      refreshes.push(taskReads.refetch());
+    }
+
+    await Promise.allSettled(refreshes);
+    setLastRefreshAt(formatTimestamp(new Date()));
+  }
+
+  async function executeWriteAction({
+    actionId,
+    afterConfirmed,
+    write,
+  }: {
+    actionId: WriteActionId;
+    afterConfirmed?: (hash: Hash) => Promise<void> | void;
+    write: () => Promise<Hash>;
+  }) {
+    const label = writeActionLabels[actionId];
+
+    if (!contractAddress) {
+      setFlowError("Add the deployed TaskForge contract address to .env.local.");
+      return;
+    }
+
+    try {
+      setFlowError("");
+      updateTxState(actionId, {
+        confirmedAt: null,
+        error: "",
+        hash: null,
+        message: "Preparing demo transaction",
+        phase: "wallet",
+      });
+      setFlowMessage(`${label}: waiting for wallet approval...`);
+      await ensureMonadTestnet();
+
+      const hash = await write();
+      updateTxState(actionId, {
+        hash,
+        message: "Transaction pending",
+        phase: "pending",
+      });
+      setFlowMessage(`${label}: transaction pending ${shortHash(hash)}.`);
+
+      await waitForTransactionReceipt(wagmiConfig, { hash });
+      updateTxState(actionId, {
+        confirmedAt: formatTimestamp(new Date()),
+        hash,
+        message: "Transaction confirmed",
+        phase: "confirmed",
+      });
+      setFlowMessage(`${label}: transaction confirmed ${shortHash(hash)}.`);
+
+      await afterConfirmed?.(hash);
+      await refreshOnchainState();
+    } catch (error) {
+      const message = getErrorMessage(error);
+      updateTxState(actionId, {
+        error: message,
+        message,
+        phase: "error",
+      });
+      setFlowError(message);
+      setFlowMessage(`${label}: transaction did not complete.`);
+    }
+  }
+
+  async function registerDemoAgents() {
+    if (!contractAddress) {
+      setFlowError("Add the deployed TaskForge contract address to .env.local.");
+      return;
+    }
+
+    await executeWriteAction({
+      actionId: "register",
+      afterConfirmed: async () => {
+        await refreshOnchainState();
+      },
+      write: () =>
+        writeContractAsync({
+          address: contractAddress,
+          abi: taskForgeRuntimeAbi,
+          functionName: "registerDemoAgents",
+          args: [
+            TASKFORGE_AGENT_ADDRESSES.planbot,
+            TASKFORGE_AGENT_ADDRESSES.buildbot,
+            TASKFORGE_AGENT_ADDRESSES.auditbot,
+          ],
+        }),
+    });
   }
 
   async function createFundedTask() {
@@ -203,126 +493,280 @@ export function MvpAgentEconomy() {
       return;
     }
 
-    try {
-      setFlowError("");
-      const normalizedEscrow = escrowAmount.trim() || ESCROW_MON;
-      setActiveStage("wallet");
-      setFlowMessage(`Waiting for wallet approval to escrow ${normalizedEscrow} testnet MON...`);
-      await ensureMonadTestnet();
+    const normalizedEscrow = escrowAmount.trim() || ESCROW_MON;
+    const briefHash = keccak256(toHex(DEFAULT_BRIEF));
+    setActiveStage("wallet");
 
-      const briefHash = keccak256(toHex(DEFAULT_BRIEF));
-      const hash = await writeContractAsync({
-        address: contractAddress,
-        abi: taskForgeAbi,
-        functionName: "createTask",
-        args: [
-          DEFAULT_BRIEF,
-          briefHash,
-          TASKFORGE_AGENT_IDS.planbot,
-          TASKFORGE_AGENT_IDS.buildbot,
-          TASKFORGE_AGENT_IDS.auditbot,
-        ],
-        value: parseEther(normalizedEscrow),
-      });
+    await executeWriteAction({
+      actionId: "create",
+      afterConfirmed: async (hash) => {
+        const receipt = await waitForTransactionReceipt(wagmiConfig, { hash });
+        const fundedLogs = parseEventLogs({
+          abi: taskForgeRuntimeAbi,
+          eventName: "TaskCreated",
+          logs: receipt.logs,
+        }) as Array<{ args: { taskId?: bigint } }>;
+        const fundedTaskId = fundedLogs[0]?.args.taskId;
 
-      setCreateHash(hash);
-      setFlowMessage("Funding transaction submitted. Waiting for Monad confirmation...");
+        if (!fundedTaskId) {
+          throw new Error("TaskCreated event was not found in the transaction receipt.");
+        }
 
-      const receipt = await waitForTransactionReceipt(wagmiConfig, { hash });
-      const fundedLogs = parseEventLogs({
-        abi: taskForgeAbi,
-        eventName: "TaskCreated",
-        logs: receipt.logs,
-      });
-      const fundedTaskId = fundedLogs[0]?.args.taskId;
-
-      if (!fundedTaskId) {
-        throw new Error("TaskCreated event was not found in the transaction receipt.");
-      }
-
-      setTaskId(fundedTaskId);
-      setTaskCreatedAt(formatTimestamp(new Date()));
-      setCompletedStages((current) => addStages(current, ["wallet"]));
-      setFlowMessage(`Task #${fundedTaskId.toString()} funded with ${normalizedEscrow} MON.`);
-    } catch (error) {
-      setFlowError(getErrorMessage(error));
-      setFlowMessage("Funding did not complete.");
-    }
+        setCreateHash(hash);
+        setTaskId(fundedTaskId);
+        setTaskCreatedAt(formatTimestamp(new Date()));
+        setCompletedStages((current) => addStages(current, ["wallet"]));
+        await refreshOnchainState(fundedTaskId);
+      },
+      write: () =>
+        writeContractAsync({
+          address: contractAddress,
+          abi: taskForgeRuntimeAbi,
+          functionName: "createTask",
+          args: [
+            DEFAULT_BRIEF,
+            briefHash,
+            TASKFORGE_AGENT_IDS.planbot,
+            TASKFORGE_AGENT_IDS.buildbot,
+            TASKFORGE_AGENT_IDS.auditbot,
+          ],
+          value: parseEther(normalizedEscrow),
+        }),
+    });
   }
 
-  async function runAgentEconomy() {
-    if (!contractAddress || !taskId || !address) {
-      setFlowError("Create a funded task before running the agent economy.");
+  async function submitPlannerReceipt() {
+    if (!contractAddress || !taskId) {
+      setFlowError("Create a funded task before submitting the planner receipt.");
       return;
     }
 
-    try {
-      setFlowError("");
-      setActiveStage("funded");
-      setFlowMessage("Waiting for wallet approval to run PlanBot, BuildBot, and AuditBot...");
-      await ensureMonadTestnet();
+    setActiveStage("funded");
+    await executeWriteAction({
+      actionId: "planner",
+      afterConfirmed: async () => {
+        setCompletedStages((current) => addStages(current, ["funded"]));
+        await refreshOnchainState(taskId);
+      },
+      write: () =>
+        writeContractAsync({
+          address: contractAddress,
+          abi: taskForgeRuntimeAbi,
+          functionName: "submitPlannerReceipt",
+          args: [
+            taskId,
+            deterministicOutputs.planbot.outputURI,
+            deterministicOutputs.planbot.hash,
+          ],
+        }),
+    });
+  }
 
-      const hash = await writeContractAsync({
-        address: contractAddress,
-        abi: taskForgeAbi,
-        functionName: "runAgentEconomy",
-        args: [
-          taskId,
-          deterministicOutputs.planbot.outputURI,
-          deterministicOutputs.planbot.hash,
-          deterministicOutputs.buildbot.outputURI,
-          deterministicOutputs.buildbot.hash,
-          deterministicOutputs.auditbot.outputURI,
-          deterministicOutputs.auditbot.hash,
-        ],
-      });
-
-      setRunHash(hash);
-      setFlowMessage("Agent economy transaction submitted. Waiting for Monad settlement...");
-
-      await waitForTransactionReceipt(wagmiConfig, { hash });
-      for (const stage of ["funded", "plan", "build", "audit", "settled"] as StageId[]) {
-        setActiveStage(stage);
-        setCompletedStages((current) => addStages(current, [stage]));
-        await sleep(240);
-      }
-      setSettledAt(formatTimestamp(new Date()));
-      setFlowMessage("3 agents paid. 3 proof receipts stored. Reputation updated on Monad.");
-      await agentReads.refetch();
-    } catch (error) {
-      setFlowError(getErrorMessage(error));
-      setFlowMessage("Agent economy run did not complete.");
+  async function submitBuilderReceipt() {
+    if (!contractAddress || !taskId) {
+      setFlowError("Submit the planner receipt before submitting the builder receipt.");
+      return;
     }
+
+    setActiveStage("plan");
+    await executeWriteAction({
+      actionId: "builder",
+      afterConfirmed: async () => {
+        setCompletedStages((current) => addStages(current, ["plan"]));
+        await refreshOnchainState(taskId);
+      },
+      write: () =>
+        writeContractAsync({
+          address: contractAddress,
+          abi: taskForgeRuntimeAbi,
+          functionName: "submitBuilderReceipt",
+          args: [
+            taskId,
+            deterministicOutputs.buildbot.outputURI,
+            deterministicOutputs.buildbot.hash,
+          ],
+        }),
+    });
+  }
+
+  async function submitAuditAndSettle() {
+    if (!contractAddress || !taskId) {
+      setFlowError("Submit the builder receipt before audit and settlement.");
+      return;
+    }
+
+    setActiveStage("build");
+    await executeWriteAction({
+      actionId: "audit",
+      afterConfirmed: async () => {
+        setCompletedStages((current) => addStages(current, ["build", "audit", "settled"]));
+        await refreshOnchainState(taskId);
+      },
+      write: () =>
+        writeContractAsync({
+          address: contractAddress,
+          abi: taskForgeRuntimeAbi,
+          functionName: "auditAndSettleBySponsor",
+          args: [
+            taskId,
+            true,
+            deterministicOutputs.auditbot.hash,
+            deterministicOutputs.auditbot.outputURI,
+          ],
+        }),
+    });
+  }
+
+  async function runNextWriteAction() {
+    if (DEMO_ONLY) {
+      await runPitchDemo();
+      return;
+    }
+
+    if (nextAction === "register") {
+      await registerDemoAgents();
+      return;
+    }
+
+    if (nextAction === "create") {
+      await createFundedTask();
+      return;
+    }
+
+    if (nextAction === "planner") {
+      await submitPlannerReceipt();
+      return;
+    }
+
+    if (nextAction === "builder") {
+      await submitBuilderReceipt();
+      return;
+    }
+
+    if (nextAction === "audit") {
+      await submitAuditAndSettle();
+      return;
+    }
+
+    setFlowMessage("3 agents paid. 3 proof receipts stored. Reputation updated on Monad.");
+  }
+
+  function resetPitchDemo() {
+    setCompletedStages(new Set());
+    setActiveStage("wallet");
+    setTaskId(null);
+    setCreateHash(null);
+    setLatestReceiptCount(0n);
+    setLastRefreshAt(null);
+    setOnchainReceipts([]);
+    setTaskSnapshot(null);
+    setTaskCreatedAt(null);
+    setTxStates(initialTxStates);
+    setFlowError("");
+    setFlowMessage("Pitch demo ready. No wallet required.");
+  }
+
+  async function runPitchDemo() {
+    if (hasActiveTx) {
+      return;
+    }
+
+    resetPitchDemo();
+    setFlowMessage("Running TaskForge pitch demo...");
+    await simulateDemoAction("register", "Demo agents registered on Monad.");
+
+    const createdHash = demoTxHash("create");
+    setActiveStage("wallet");
+    await simulateDemoAction("create", "Escrow funded: 0.03 MON locked for task #1.", createdHash);
+    setCreateHash(createdHash);
+    setTaskId(1n);
+    setTaskCreatedAt(formatTimestamp(new Date()));
+    setTaskSnapshot({ status: 0, settled: false });
+    setCompletedStages((current) => addStages(current, ["wallet"]));
+    setLastRefreshAt(formatTimestamp(new Date()));
+
+    setActiveStage("funded");
+    await simulateDemoAction("planner", "PlanBot stored planning receipt.");
+    setLatestReceiptCount(1n);
+    setTaskSnapshot({ status: 1, settled: false });
+    setCompletedStages((current) => addStages(current, ["funded"]));
+    setLastRefreshAt(formatTimestamp(new Date()));
+
+    setActiveStage("plan");
+    await simulateDemoAction("builder", "BuildBot stored work receipt.");
+    setLatestReceiptCount(2n);
+    setTaskSnapshot({ status: 2, settled: false });
+    setCompletedStages((current) => addStages(current, ["plan"]));
+    setLastRefreshAt(formatTimestamp(new Date()));
+
+    setActiveStage("build");
+    await simulateDemoAction("audit", "Audit passed. Escrow settled and reputation updated.");
+    setLatestReceiptCount(3n);
+    setTaskSnapshot({ status: 4, settled: true });
+    setCompletedStages((current) => addStages(current, ["build", "audit", "settled"]));
+    setLastRefreshAt(formatTimestamp(new Date()));
+    setFlowMessage("3 agents paid. 3 proof receipts stored. Reputation updated on Monad.");
+  }
+
+  async function simulateDemoAction(actionId: WriteActionId, message: string, hash = demoTxHash(actionId)) {
+    updateTxState(actionId, {
+      confirmedAt: null,
+      error: "",
+      hash: null,
+      message: "Waiting for wallet",
+      phase: "wallet",
+    });
+    await sleep(260);
+    updateTxState(actionId, {
+      hash,
+      message: "Transaction pending",
+      phase: "pending",
+    });
+    setFlowMessage(`${writeActionLabels[actionId]}: transaction pending ${shortHash(hash)}.`);
+    await sleep(420);
+    updateTxState(actionId, {
+      confirmedAt: formatTimestamp(new Date()),
+      hash,
+      message: "Transaction confirmed",
+      phase: "confirmed",
+    });
+    setFlowMessage(message);
+    await sleep(220);
   }
 
   return (
     <main className="min-h-screen bg-bg text-textPrimary">
-      <section className="mx-auto flex min-h-screen w-full max-w-[1540px] flex-col gap-5 px-4 py-4 sm:px-6 lg:px-7">
-        <header className="grid gap-6 border-b border-borderSubtle pb-6 lg:grid-cols-[minmax(0,1fr)_auto]">
-          <div className="flex items-start gap-4">
-            <div className="flex size-12 shrink-0 items-center justify-center rounded-md border border-borderStrong bg-surfaceElevated text-sm font-semibold text-accent">
-              TF
-            </div>
-            <div>
-              <h1 className="text-5xl font-semibold leading-none tracking-normal sm:text-7xl">
+      <section className="mx-auto flex min-h-screen w-full max-w-[1360px] flex-col gap-5 px-4 py-4 sm:px-6 lg:px-7">
+        <header className="overflow-hidden rounded-md border border-borderSubtle bg-surface shadow-panel">
+          <div className="grid gap-px bg-borderSubtle xl:grid-cols-[minmax(0,0.95fr)_minmax(520px,1.05fr)]">
+            <div className="bg-bg px-5 py-6 sm:px-7 sm:py-7">
+              <div className="flex items-center gap-3">
+                <div className="flex size-12 shrink-0 items-center justify-center rounded-md border border-borderStrong bg-surfaceElevated text-sm font-semibold text-accent">
+                  TF
+                </div>
+                <div className="h-px flex-1 bg-borderSubtle" />
+              </div>
+
+              <h1 className="mt-7 max-w-3xl text-5xl font-semibold leading-none tracking-normal text-textPrimary sm:text-6xl 2xl:text-7xl">
                 TaskForge
               </h1>
-              <p className="mt-4 max-w-4xl text-2xl leading-9 text-textSecondary">
+              <p className="mt-5 max-w-2xl text-xl leading-8 text-textSecondary sm:text-2xl sm:leading-9">
                 Proof-of-work payroll for AI agents on Monad.
               </p>
-              <p className="mt-3 text-sm font-medium text-textMuted">
+              <p className="mt-4 max-w-xl text-sm font-medium leading-6 text-textMuted">
                 Identity · Escrow · Proof · Audit · Payment · Reputation
               </p>
-              <div className="mt-6 flex flex-wrap gap-3">
+
+              <div className="mt-7 flex flex-wrap gap-3">
                 <button
-                  className="inline-flex min-h-11 items-center rounded-md border border-accent/55 bg-accent px-4 py-2 text-sm font-semibold text-textPrimary transition hover:bg-accent/90 disabled:cursor-not-allowed disabled:opacity-45"
+                  className="inline-flex min-h-11 items-center rounded-md border border-accent/55 bg-accent px-4 py-2 text-sm font-semibold text-textPrimary transition hover:bg-accent/90 disabled:cursor-not-allowed disabled:border-borderSubtle disabled:bg-surfaceElevated disabled:text-textMuted"
                   disabled={!canRunEconomy || isBusy}
-                  onClick={runAgentEconomy}
+                  onClick={runNextWriteAction}
                   type="button"
                 >
-                  Run Agent Economy
+                  Run Pitch Demo
                 </button>
-                {viewContractUrl ? (
+                  {viewContractUrl && !DEMO_ONLY ? (
                   <a
                     className="inline-flex min-h-11 items-center rounded-md border border-borderSubtle bg-surfaceElevated px-4 py-2 text-sm font-semibold text-textSecondary transition hover:border-borderStrong hover:text-textPrimary"
                     href={viewContractUrl}
@@ -333,43 +777,54 @@ export function MvpAgentEconomy() {
                   </a>
                 ) : (
                   <button
-                    className="inline-flex min-h-11 items-center rounded-md border border-borderSubtle bg-surfaceElevated px-4 py-2 text-sm font-semibold text-textMuted opacity-60"
+                    className="inline-flex min-h-11 items-center rounded-md border border-borderSubtle bg-surfaceElevated px-4 py-2 text-sm font-semibold text-textMuted opacity-70"
                     disabled
                     type="button"
                   >
-                    View Contract
+                    No Contract Needed
                   </button>
                 )}
               </div>
             </div>
-          </div>
 
-          <div className="grid gap-3 sm:grid-cols-2 lg:min-w-[820px] lg:grid-cols-4">
-            <StatCard label="Network" value={MONAD_TESTNET.name} tone={isOnMonad ? "green" : "warning"} />
-            <StatCard label="Chain ID" value={MONAD_TESTNET.id.toString()} tone="purple" />
-            <StatCard label="Sponsor" value={shortAddress(DEMO_SPONSOR_WALLET)} tone="neutral" />
-            <StatCard
-              label="Wallet"
-              value={isConnected && address ? shortAddress(address) : "Not connected"}
-              tone={connectedSponsorMatches ? "green" : isConnected ? "warning" : "neutral"}
-            />
+            <div className="bg-surface px-5 py-5 sm:px-6">
+              <div className="grid gap-3 sm:grid-cols-2">
+                <StatCard label="Network" value={MONAD_TESTNET.name} tone={isOnMonad ? "green" : "warning"} />
+                <StatCard label="Chain ID" value={MONAD_TESTNET.id.toString()} tone="purple" />
+                <StatCard label="Sponsor" value={shortAddress(DEMO_SPONSOR_WALLET)} tone="neutral" />
+                <StatCard
+                  label="Wallet"
+                  value={DEMO_ONLY ? "Not required" : isConnected && address ? shortAddress(address) : "Not connected"}
+                  tone={DEMO_ONLY || connectedSponsorMatches ? "green" : isConnected ? "warning" : "neutral"}
+                />
+              </div>
+
+              <div className="mt-4 rounded-md border border-borderSubtle bg-bg/45 px-4 py-4">
+                <div className="grid gap-4 md:grid-cols-3">
+                  <HeroSignal label="Mode" value="No-wallet pitch demo" />
+                  <HeroSignal label="Escrow" value={`${escrowAmount || ESCROW_MON} MON`} />
+                  <HeroSignal label="Receipts" value={`${currentReceiptCount.toString()} stored`} />
+                </div>
+              </div>
+            </div>
           </div>
         </header>
 
         <LiveAgentEconomyPanel
           brief={DEFAULT_BRIEF}
-          connectedWallet={address ?? null}
-          contractAddress={contractAddress}
+          connectedWallet={DEMO_ONLY ? "No wallet required" : address ?? null}
+          contractAddress={DEMO_ONLY ? "Pitch demo simulation" : contractAddress}
           escrowAmount={escrowAmount}
           taskCreatedAt={taskCreatedAt}
           taskId={taskId}
           taskStatus={taskStatus}
           transactionState={transactionState}
+          lastRefreshAt={lastRefreshAt}
         />
 
-        <section className="grid flex-1 gap-5 xl:grid-cols-[minmax(0,1fr)_420px]">
+        <section className="grid flex-1 gap-5 2xl:grid-cols-[minmax(0,1fr)_360px]">
           <div className="min-w-0">
-            <div className="grid gap-0 rounded-md border border-borderSubtle bg-surface shadow-panel lg:grid-cols-[minmax(0,1fr)_330px]">
+            <div className="grid gap-0 rounded-md border border-borderSubtle bg-surface shadow-panel 2xl:grid-cols-[minmax(0,1fr)_300px]">
               <div className="p-5">
                 <TaskConsole
                   activeStage={activeStage}
@@ -387,11 +842,13 @@ export function MvpAgentEconomy() {
                   isOnMonad={isOnMonad}
                   isSwitching={isSwitching}
                   isWriting={isWriting}
+                  demoMode={DEMO_ONLY}
                   onConnect={connectWallet}
                   onCreateTask={createFundedTask}
                   onDisconnect={() => disconnect()}
                   onEscrowAmountChange={setEscrowAmount}
-                  onRunEconomy={runAgentEconomy}
+                  onResetDemo={resetPitchDemo}
+                  onRunEconomy={runNextWriteAction}
                   onSwitchNetwork={ensureMonadTestnet}
                   shortAddress={shortAddress}
                   taskId={taskId}
@@ -399,7 +856,7 @@ export function MvpAgentEconomy() {
                 />
               </div>
 
-              <div className="border-t border-borderSubtle p-5 lg:border-l lg:border-t-0">
+              <div className="border-t border-borderSubtle p-5 2xl:border-l 2xl:border-t-0">
                 <p className="text-xs font-medium uppercase text-textMuted">Settlement packet</p>
                 <h2 className="mt-2 text-2xl font-semibold text-textPrimary">Escrow routing</h2>
                 <div className="mt-5 space-y-3">
@@ -410,8 +867,8 @@ export function MvpAgentEconomy() {
                 <div className="mt-5 rounded-sm border border-borderSubtle bg-bg/45 px-3 py-3">
                   <p className="text-xs font-medium uppercase text-textMuted">Contract action</p>
                   <p className="mt-2 text-sm leading-6 text-textSecondary">
-                    The run action stores three receipt hashes, settles escrow, and updates agent
-                    reputation in one demo transaction.
+                    The pitch demo simulates Monad transactions locally: escrow, receipts, payout,
+                    and reputation update without requiring MetaMask.
                   </p>
                 </div>
               </div>
@@ -492,20 +949,48 @@ export function MvpAgentEconomy() {
                 </div>
                 <span className="inline-flex items-center gap-2 rounded-sm border border-success/30 bg-success/10 px-2.5 py-1 text-xs font-medium text-success">
                   <CircleDot size={12} />
-                  Testnet
+                  Demo
                 </span>
               </div>
 
               <div className="mt-5 space-y-3">
-                <TxChip
-                  hash={createHash}
-                  label="Task funded"
-                  value={`${escrowAmount || ESCROW_MON} MON escrow`}
-                />
-                <TxChip
-                  hash={runHash}
-                  label="Agent economy settled"
-                  value="3 receipts + 3 payouts"
+                <TransactionLedger
+                  actions={[
+                    {
+                      id: "register",
+                      canRun: DEMO_ONLY ? !isBusy : canRegisterAgents,
+                      complete: registerComplete,
+                      onRun: DEMO_ONLY ? runPitchDemo : registerDemoAgents,
+                    },
+                    {
+                      id: "create",
+                      canRun: DEMO_ONLY ? !isBusy : canCreateTask,
+                      complete: createComplete,
+                      onRun: DEMO_ONLY ? runPitchDemo : createFundedTask,
+                    },
+                    {
+                      id: "planner",
+                      canRun: DEMO_ONLY ? !isBusy : canSubmitPlanner,
+                      complete: plannerComplete,
+                      onRun: DEMO_ONLY ? runPitchDemo : submitPlannerReceipt,
+                    },
+                    {
+                      id: "builder",
+                      canRun: DEMO_ONLY ? !isBusy : canSubmitBuilder,
+                      complete: builderComplete,
+                      onRun: DEMO_ONLY ? runPitchDemo : submitBuilderReceipt,
+                    },
+                    {
+                      id: "audit",
+                      canRun: DEMO_ONLY ? !isBusy : canAuditAndSettle,
+                      complete: auditComplete,
+                      onRun: DEMO_ONLY ? runPitchDemo : submitAuditAndSettle,
+                    },
+                  ]}
+                  isBusy={isBusy}
+                  demoMode={DEMO_ONLY}
+                  lastRefreshAt={lastRefreshAt}
+                  txStates={txStates}
                 />
               </div>
             </div>
@@ -522,8 +1007,9 @@ export function MvpAgentEconomy() {
                 3 agents paid. 3 proof receipts stored. Reputation updated on Monad.
               </p>
               <div className="mt-4 h-px bg-borderSubtle" />
-              <p className="mt-4 text-sm leading-6 text-textSecondary">
-                The demo closes with a visible transaction hash and updated agent ledger metrics.
+                <p className="mt-4 text-sm leading-6 text-textSecondary">
+                The pitch demo closes with visible Monad-style transaction hashes and updated
+                agent ledger metrics.
               </p>
             </div>
 
@@ -535,14 +1021,15 @@ export function MvpAgentEconomy() {
                 {DEMO_SPONSOR_WALLET}
               </p>
               <p className="mt-3 text-sm leading-6 text-textMuted">
-                Use a fresh burner MetaMask wallet funded with test MON for deployment and demo.
+                No wallet is required for this pitch mode. Use a burner MetaMask wallet only when
+                switching to live Monad Testnet deployment.
               </p>
             </div>
 
             <div className="mt-5 grid grid-cols-2 gap-3">
               <StatCard label="Payout split" value="20 / 60 / 20" />
               <StatCard label="Brief hash" value="keccak256" />
-              <StatCard label="Receipts" value="3 on-chain" />
+              <StatCard label="Receipts" value={`${currentReceiptCount.toString()} on-chain`} />
               <StatCard label="Task id" value={taskId ? `#${taskId.toString()}` : "pending"} />
             </div>
           </aside>
@@ -552,7 +1039,7 @@ export function MvpAgentEconomy() {
           <p>Built for Monad Blitz Mumbai V3</p>
           <p>Monad Testnet</p>
           <p className="break-all font-mono">
-            {contractAddress ?? "NEXT_PUBLIC_TASKFORGE_CONTRACT_ADDRESS"}
+            {DEMO_ONLY ? "Pitch demo - no wallet required" : contractAddress ?? "NEXT_PUBLIC_TASKFORGE_CONTRACT_ADDRESS"}
           </p>
           <a
             className="font-medium text-textSecondary transition hover:text-accent"
@@ -596,11 +1083,147 @@ function SettlementRow({
   );
 }
 
+function HeroSignal({ label, value }: { label: string; value: string }) {
+  return (
+    <div>
+      <p className="text-xs font-medium uppercase text-textMuted">{label}</p>
+      <p className="mt-1 text-sm font-semibold text-textPrimary">{value}</p>
+    </div>
+  );
+}
+
+function TransactionLedger({
+  actions,
+  demoMode,
+  isBusy,
+  lastRefreshAt,
+  txStates,
+}: {
+  actions: Array<{
+    canRun: boolean;
+    complete: boolean;
+    id: WriteActionId;
+    onRun: () => void;
+  }>;
+  demoMode?: boolean;
+  isBusy: boolean;
+  lastRefreshAt: string | null;
+  txStates: Record<WriteActionId, TxState>;
+}) {
+  return (
+    <div className="space-y-3">
+      {actions.map((action) => {
+        const state = txStates[action.id];
+        const txUrl = state.hash ? getMonadTestnetTxUrl(state.hash) : "";
+
+        return (
+          <article
+            className={`rounded-sm border px-3 py-3 ${
+              action.complete
+                ? "border-success/35 bg-success/10"
+                : "border-borderSubtle bg-surfaceElevated"
+            }`}
+            key={action.id}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-textPrimary">
+                  {writeActionLabels[action.id]}
+                </p>
+                <p className={`mt-1 text-xs font-medium ${getTxTone(state.phase, action.complete)}`}>
+                  {getTxPhaseLabel(state, action.complete, demoMode)}
+                </p>
+              </div>
+              <button
+                className="shrink-0 rounded-sm border border-borderSubtle bg-bg/45 px-2.5 py-1 text-xs font-semibold text-textSecondary transition hover:border-borderStrong hover:text-textPrimary disabled:cursor-not-allowed disabled:opacity-45"
+                disabled={!action.canRun || isBusy}
+                onClick={action.onRun}
+                type="button"
+              >
+                {action.complete ? "Done" : "Send"}
+              </button>
+            </div>
+
+            <div className="mt-3 grid gap-2 text-xs">
+              <TxMetaRow
+                label={demoMode ? "Demo signer" : "Wallet"}
+                value={state.phase === "wallet" ? (demoMode ? "preparing tx" : "waiting for wallet") : "ready"}
+              />
+              <TxMetaRow label="Pending" value={state.phase === "pending" ? "transaction pending" : "-"} />
+              <TxMetaRow
+                label="Confirmed"
+                value={
+                  state.phase === "confirmed"
+                    ? state.confirmedAt ?? "transaction confirmed"
+                    : action.complete
+                      ? "confirmed on-chain"
+                      : "-"
+                }
+              />
+              <TxMetaRow
+                label="Tx hash"
+                mono
+                value={state.hash ? shortHash(state.hash) : "pending"}
+              />
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-textMuted">Explorer</span>
+                {txUrl ? (
+                  <a
+                    className="font-semibold text-accent transition hover:text-textPrimary"
+                    href={txUrl}
+                    rel="noreferrer"
+                    target="_blank"
+                  >
+                    Open
+                  </a>
+                ) : (
+                  <span className="text-textMuted">pending</span>
+                )}
+              </div>
+            </div>
+
+            {state.error ? (
+              <p className="mt-3 rounded-sm border border-error/30 bg-error/10 px-2 py-2 text-xs leading-5 text-red-100">
+                {state.error}
+              </p>
+            ) : null}
+          </article>
+        );
+      })}
+
+      <div className="rounded-sm border border-borderSubtle bg-bg/45 px-3 py-2">
+        <p className="text-xs font-medium uppercase text-textMuted">State refresh after confirmation</p>
+        <p className="mt-1 text-sm font-semibold text-textPrimary">
+          {lastRefreshAt ? `Refreshed ${lastRefreshAt}` : "Waiting for first confirmed transaction"}
+        </p>
+      </div>
+    </div>
+  );
+}
+
+function TxMetaRow({
+  label,
+  mono = false,
+  value,
+}: {
+  label: string;
+  mono?: boolean;
+  value: string;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-3">
+      <span className="text-textMuted">{label}</span>
+      <span className={`${mono ? "font-mono" : "font-medium"} text-textSecondary`}>{value}</span>
+    </div>
+  );
+}
+
 function LiveAgentEconomyPanel({
   brief,
   connectedWallet,
   contractAddress,
   escrowAmount,
+  lastRefreshAt,
   taskCreatedAt,
   taskId,
   taskStatus,
@@ -610,6 +1233,7 @@ function LiveAgentEconomyPanel({
   connectedWallet: string | null;
   contractAddress: string | null;
   escrowAmount: string;
+  lastRefreshAt: string | null;
   taskCreatedAt: string | null;
   taskId: bigint | null;
   taskStatus: string;
@@ -642,7 +1266,8 @@ function LiveAgentEconomyPanel({
           mono
           value={connectedWallet ?? "Not connected"}
         />
-        <PanelCell className="md:col-span-2" label="Transaction state" value={transactionState} />
+        <PanelCell label="State refresh" value={lastRefreshAt ? `Refreshed ${lastRefreshAt}` : "Pending confirmation"} />
+        <PanelCell label="Transaction state" value={transactionState} />
       </div>
     </section>
   );
@@ -684,62 +1309,96 @@ function SectionHeader({ subtitle, title }: { subtitle: string; title: string })
   );
 }
 
-function getTaskStatus(completedStages: Set<StageId>, taskId: bigint | null) {
-  if (completedStages.has("settled")) {
+function getTaskSnapshotFromResult(value: readonly unknown[]) {
+  return {
+    status: Number(value[7]),
+    settled: Boolean(value[8]),
+  };
+}
+
+function getTaskStatusFromSnapshot(snapshot: TaskSnapshot | null, taskId: bigint | null) {
+  if (!snapshot) {
+    return taskId ? "Escrow funded" : "Draft";
+  }
+
+  if (snapshot.settled && snapshot.status === 4) {
     return "Settled";
   }
 
-  if (completedStages.has("audit")) {
-    return "Payout settling";
-  }
-
-  if (completedStages.has("build")) {
-    return "Audit passed";
-  }
-
-  if (completedStages.has("plan")) {
-    return "Build submitted";
-  }
-
-  if (completedStages.has("funded")) {
-    return "Plan submitted";
-  }
-
-  if (completedStages.has("wallet") || taskId) {
-    return "Escrow funded";
-  }
-
-  return "Draft";
+  const labels = ["Escrow funded", "Plan submitted", "Build submitted", "Audit passed", "Settled", "Failed"];
+  return labels[snapshot.status] ?? "Draft";
 }
 
-function getTransactionState({
-  createHash,
-  isWriting,
-  runHash,
-  taskId,
-}: {
-  createHash: Hash | null;
-  isWriting: boolean;
-  runHash: Hash | null;
-  taskId: bigint | null;
-}) {
-  if (isWriting) {
-    return "Wallet transaction pending";
+function getTransactionState(txStates: Record<WriteActionId, TxState>, lastRefreshAt: string | null) {
+  const active = Object.entries(txStates).find(
+    ([, state]) => state.phase === "wallet" || state.phase === "pending",
+  );
+
+  if (active) {
+    const [actionId, state] = active as [WriteActionId, TxState];
+    return `${writeActionLabels[actionId]}: ${state.message.toLowerCase()}`;
   }
 
-  if (runHash) {
-    return "Agent economy settlement submitted";
+  const latestConfirmed = (Object.entries(txStates) as Array<[WriteActionId, TxState]>)
+    .filter(([, state]) => state.phase === "confirmed")
+    .at(-1);
+
+  if (latestConfirmed) {
+    const [actionId] = latestConfirmed;
+    return `${writeActionLabels[actionId]} confirmed${lastRefreshAt ? `; state refreshed ${lastRefreshAt}` : ""}`;
   }
 
-  if (taskId && createHash) {
-    return "Funded task confirmed";
-  }
-
-  if (createHash) {
-    return "Funding transaction submitted";
+  const failed = Object.entries(txStates).find(([, state]) => state.phase === "error");
+  if (failed) {
+    const [actionId] = failed as [WriteActionId, TxState];
+    return `${writeActionLabels[actionId]} needs retry`;
   }
 
   return "No transaction submitted";
+}
+
+function formatReceiptTimestamp(receipt: OnchainReceipt | undefined, fallback: string | null) {
+  if (receipt?.timestamp) {
+    return formatTimestamp(new Date(Number(receipt.timestamp) * 1000));
+  }
+
+  return fallback ?? "pending";
+}
+
+function getTxPhaseLabel(state: TxState, complete: boolean, demoMode = false) {
+  if (state.phase === "wallet") {
+    return demoMode ? "Preparing demo tx" : "Waiting for wallet";
+  }
+
+  if (state.phase === "pending") {
+    return "Transaction pending";
+  }
+
+  if (state.phase === "confirmed") {
+    return "Transaction confirmed";
+  }
+
+  if (state.phase === "error") {
+    return "Needs retry";
+  }
+
+  return complete ? "Confirmed on-chain" : "Ready";
+}
+
+function getTxTone(phase: TxPhase, complete: boolean) {
+  if (phase === "confirmed" || complete) {
+    return "text-success";
+  }
+
+  if (phase === "wallet" || phase === "pending") {
+    return "text-warning";
+  }
+
+  if (phase === "error") {
+    return "text-error";
+  }
+
+  return "text-textMuted";
 }
 
 function buildPayoutPreview(escrowAmount: string): Record<AgentId, string> {
@@ -798,11 +1457,23 @@ function normalizeAddress(value: string): Address | null {
 }
 
 function shortAddress(value: string) {
+  return shortHash(value);
+}
+
+function shortHash(value: string) {
   return `${value.slice(0, 6)}...${value.slice(-4)}`;
 }
 
-function toBigIntValue(value: string | number | bigint) {
-  return BigInt(value);
+function demoTxHash(actionId: WriteActionId) {
+  return keccak256(toHex(`taskforge-demo-${actionId}`));
+}
+
+function toBigIntValue(value: unknown) {
+  if (typeof value === "bigint" || typeof value === "number" || typeof value === "string") {
+    return BigInt(value);
+  }
+
+  return 0n;
 }
 
 function addStages(current: Set<StageId>, stages: StageId[]) {

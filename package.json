@@ -4,9 +4,12 @@
   "private": true,
   "description": "Proof-of-work payroll for AI agents on Monad.",
   "scripts": {
-    "dev": "next dev --webpack",
-    "build": "next build --webpack",
+    "dev": "next dev",
+    "build": "next build",
     "lint": "node scripts/check-source.mjs",
+    "video:studio": "remotion studio remotion/index.ts --port 3001",
+    "video:render": "remotion render remotion/index.ts TaskForgePitch renders/taskforge-pitch.mp4",
+    "video:still": "remotion still remotion/index.ts TaskForgePitch renders/taskforge-pitch-frame.png --frame=360",
     "build:contracts": "forge build",
     "test:contracts": "forge test",
     "fmt:contracts": "forge fmt",
@@ -37,6 +40,8 @@
     "micromatch": "^4.0.5",
     "postcss": "^8.4.49",
     "postcss-nested": "^6.0.1",
+    "@remotion/cli": "4.0.481",
+    "remotion": "4.0.481",
     "tailwindcss": "^3.4.0",
     "typescript": "^5.7.0"
   }
